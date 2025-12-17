@@ -1,0 +1,146 @@
+
+-- 1. Créer le schéma OLAP
+CREATE SCHEMA IF NOT EXISTS olap;
+SET search_path TO olap;
+
+-- 2. Supprimer les tables existantes
+DROP TABLE IF EXISTS faits_validations;
+DROP TABLE IF EXISTS dim_temps;
+DROP TABLE IF EXISTS dim_ligne;
+DROP TABLE IF EXISTS dim_etudiant;
+DROP TABLE IF EXISTS dim_abonnement;
+
+-- ============================================
+-- 3. Créer les tables 
+
+-- Dimension Temps
+CREATE TABLE dim_temps (
+  id_temps      SERIAL PRIMARY KEY,
+  date_complete DATE NOT NULL UNIQUE,
+  jour_semaine  VARCHAR(15),
+  mois          INT,
+  annee         INT,
+  trimestre     INT,
+  est_weekend   BOOLEAN
+);
+
+-- Dimension Ligne 
+CREATE TABLE dim_ligne (
+  id_ligne      INT PRIMARY KEY,
+  nom_ligne     VARCHAR(100) NOT NULL,
+  depart        VARCHAR(150),
+  arrivee       VARCHAR(150),
+  frequence_min INT
+);
+
+-- Dimension Étudiant 
+CREATE TABLE dim_etudiant (
+  id_etudiant INT PRIMARY KEY,
+  nom         VARCHAR(100) NOT NULL,
+  prenom      VARCHAR(100) NOT NULL,
+  filiere     VARCHAR(100)
+);
+
+-- Dimension Abonnement 
+CREATE TABLE dim_abonnement (
+  id_abonnement   INT PRIMARY KEY,
+  type_abonnement VARCHAR(50),
+  duree_jours     INT
+);
+
+-- Table de Faits 
+CREATE TABLE faits_validations (
+  id_temps       INT NOT NULL,
+  id_ligne       INT NOT NULL,
+  id_etudiant    INT NOT NULL,
+  id_abonnement  INT NOT NULL,
+  nb_validations INT DEFAULT 1,
+  heure_moyenne  TIME,
+  station_freq   VARCHAR(150),
+  
+  -- Clés étrangères
+  CONSTRAINT fk_temps 
+    FOREIGN KEY (id_temps) 
+    REFERENCES dim_temps(id_temps),
+    
+  CONSTRAINT fk_ligne 
+    FOREIGN KEY (id_ligne) 
+    REFERENCES dim_ligne(id_ligne),
+    
+  CONSTRAINT fk_etudiant 
+    FOREIGN KEY (id_etudiant) 
+    REFERENCES dim_etudiant(id_etudiant),
+    
+  CONSTRAINT fk_abonnement 
+    FOREIGN KEY (id_abonnement) 
+    REFERENCES dim_abonnement(id_abonnement)
+);
+
+-- ============================================
+-- 4. Créer les index pour performance
+-- ============================================
+
+-- Index pour la table de faits
+CREATE INDEX idx_faits_temps ON faits_validations(id_temps);
+CREATE INDEX idx_faits_ligne ON faits_validations(id_ligne);
+CREATE INDEX idx_faits_etudiant ON faits_validations(id_etudiant);
+CREATE INDEX idx_faits_abonnement ON faits_validations(id_abonnement);
+
+-- Index pour les dimensions
+CREATE INDEX idx_temps_date ON dim_temps(date_complete);
+CREATE INDEX idx_temps_annee_mois ON dim_temps(annee, mois);
+CREATE INDEX idx_ligne_nom ON dim_ligne(nom_ligne);
+CREATE INDEX idx_etudiant_filiere ON dim_etudiant(filiere);
+
+-- ============================================
+-- 5. REMPLIR LES TABLES DE DIMENSIONS
+-- ============================================
+
+-- 5.1 Remplir dim_ligne depuis OLTP
+INSERT INTO dim_ligne (id_ligne, nom_ligne, depart, arrivee, frequence_min)
+SELECT id_ligne, nom_ligne, depart, arrivee, frequence_min
+FROM oltp.ligne_bus;
+
+-- 5.2 Remplir dim_etudiant depuis OLTP
+INSERT INTO dim_etudiant (id_etudiant, nom, prenom, filiere)
+SELECT id_etudiant, nom, prenom, filiere
+FROM oltp.etudiant;
+
+-- 5.3 Remplir dim_abonnement depuis OLTP
+INSERT INTO dim_abonnement (id_abonnement, type_abonnement, duree_jours)
+SELECT 
+  a.id_abonnement,
+  a.type_abonnement,
+  (a.date_fin - a.date_debut) AS duree_jours
+FROM oltp.abonnement a;
+
+-- 5.4 Remplir dim_temps avec toutes les dates des validations
+INSERT INTO dim_temps (date_complete, jour_semaine, mois, annee, trimestre, est_weekend)
+SELECT DISTINCT
+  v.date_validation,
+  
+  -- Jour de la semaine
+  CASE EXTRACT(DOW FROM v.date_validation)
+    WHEN 0 THEN 'Dimanche'
+    WHEN 1 THEN 'Lundi'
+    WHEN 2 THEN 'Mardi'
+    WHEN 3 THEN 'Mercredi'
+    WHEN 4 THEN 'Jeudi'
+    WHEN 5 THEN 'Vendredi'
+    WHEN 6 THEN 'Samedi'
+  END AS jour_semaine,
+  
+  -- Mois
+  EXTRACT(MONTH FROM v.date_validation) AS mois,
+  
+  -- Année
+  EXTRACT(YEAR FROM v.date_validation) AS annee,
+  
+  -- Trimestre
+  EXTRACT(QUARTER FROM v.date_validation) AS trimestre,
+  
+  -- Weekend ?
+  EXTRACT(DOW FROM v.date_validation) IN (0, 6) AS est_weekend
+  
+FROM oltp.validation v
+ORDER BY v.date_validation;
